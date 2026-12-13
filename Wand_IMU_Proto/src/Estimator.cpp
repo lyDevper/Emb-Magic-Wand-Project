@@ -92,8 +92,7 @@ bool Estimator::setHome() {
         worldFromLeveledHome.col(2) = up;
         qWorldFromLeveledHome_ = Eigen::Quaternionf(worldFromLeveledHome).normalized();
     }
-    publishFrameViews();
-    return true;
+    return startVelocityFromRest();
 }
 
 // The current acceleration is the first endpoint for the next integration step.
@@ -101,7 +100,6 @@ bool Estimator::startVelocityFromRest() {
     if (!estimate_.attitudeValid) {
         return false;
     }
-    velocityStarted_us_ = estimate_.timestamp_us;
     estimate_.velocityWorld_mps.setZero();
     estimate_.velocityValid = true;
     publishFrameViews();
@@ -136,11 +134,6 @@ void Estimator::invalidateAttitude() {
 // Integrate the mean of the previous and current acceleration over the sample interval.
 void Estimator::integrateVelocity(const Eigen::Vector3f& acceleration_mps2, uint32_t elapsed_us) {
     if (!estimate_.velocityValid) {
-        return;
-    }
-    if (estimate_.timestamp_us - velocityStarted_us_ > config_.velocityWindow_us) {
-        estimate_.velocityValid = false;
-        estimate_.velocityWorld_mps.setZero();
         return;
     }
     const float elapsed_s = elapsed_us * secondsPerMicrosecond;

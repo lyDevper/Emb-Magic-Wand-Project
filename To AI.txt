@@ -1,0 +1,5 @@
+To AI agent,
+
+Please do not arbitrarily edit files and folders in this.
+Work and edit inside the folder specified, by each task.
+Please confirm before editing files or folders else.

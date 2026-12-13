@@ -4,7 +4,7 @@ namespace {
 // Set to a free GPIO to enable an active-low button wired to ground.
 constexpr int homeButtonPin = -1;
 constexpr uint32_t debounce_ms = 25;
-constexpr uint32_t printInterval_us = 50000;
+constexpr uint32_t printInterval_us = 800000;
 constexpr uint32_t commandTimeout_us = 100000;
 
 IMUDriver driver;
@@ -96,9 +96,10 @@ void applyPendingCommands(uint32_t timestamp_us) {
         if (timestamp_us - homeRequested_us > commandTimeout_us || !estimator.setHome()) {
             Serial.println("# Home unavailable. Wait for a fresh, settled attitude.");
         } else if (estimator.latest().leveledHomeValid) {
-            Serial.println("# Home and LeveledHome captured.");
+            Serial.println("# Home and LeveledHome captured. Velocity started from zero.");
         } else {
-            Serial.println("# Home captured. Aim closer to horizontal to capture LeveledHome.");
+            Serial.println("# Home captured. Velocity started from zero.");
+            Serial.println("# Aim closer to horizontal to capture LeveledHome.");
         }
     }
     if (velocityPending) {
@@ -106,40 +107,61 @@ void applyPendingCommands(uint32_t timestamp_us) {
         if (timestamp_us - velocityRequested_us > commandTimeout_us || !estimator.startVelocityFromRest()) {
             Serial.println("# Velocity start unavailable. Wait for a fresh, settled attitude.");
         } else {
-            Serial.println("# Velocity window started from rest.");
+            Serial.println("# Velocity restarted from zero.");
         }
     }
 }
 
-// Append a vector to the current CSV row.
-void printVector(const Eigen::Vector3f& vector) {
-    Serial.printf(",%.4f,%.4f,%.4f", vector.x(), vector.y(), vector.z());
+// Print a vector with units and axis names, including roll, pitch, and yaw.
+void printVector(const char* label, const char* unit, const Eigen::Vector3f& vector,
+                 const char* axisX = "X", const char* axisY = "Y", const char* axisZ = "Z") {
+    Serial.printf("  %s (%s): %s=%+.4f  %s=%+.4f  %s=%+.4f\n",
+                  label, unit, axisX, vector.x(), axisY, vector.y(), axisZ, vector.z());
 }
 
-// Append a quaternion in W, X, Y, Z order.
-void printRotation(const Eigen::Quaternionf& rotation) {
-    Serial.printf(",%.5f,%.5f,%.5f,%.5f", rotation.w(), rotation.x(), rotation.y(), rotation.z());
+// Print a labeled quaternion in W, X, Y, Z order.
+void printRotation(const char* label, const Eigen::Quaternionf& rotation) {
+    Serial.printf("  %s: W=%+.5f  X=%+.5f  Y=%+.5f  Z=%+.5f\n",
+                  label, rotation.w(), rotation.x(), rotation.y(), rotation.z());
 }
 
-// Emit the fields in the same order as the header. Flags distinguish unavailable estimates.
-void printEstimate(const Estimate& estimate) {
-    Serial.print(estimate.timestamp_us);
-    Serial.printf(",%d,%d,%d,%d", estimate.attitudeValid, estimate.homeValid,
-                  estimate.leveledHomeValid, estimate.velocityValid);
-    printRotation(estimate.qWorldFromWand);
-    printRotation(estimate.qHomeFromWand);
-    printRotation(estimate.qLeveledHomeFromWand);
-    printVector(estimate.linearAccelWorld_mps2);
-    printVector(estimate.velocityWorld_mps);
-    printVector(estimate.velocityWand_mps);
-    printVector(estimate.velocityHome_mps);
-    printVector(estimate.velocityLeveledHome_mps);
+// Display the driver snapshot and the estimate produced from that same reading.
+void printSample(const IMUDriver::SampleData& sample, const Estimate& estimate) {
     Serial.println();
+    Serial.print("Sample time (us since startup): ");
+    Serial.println(sample.timestamp_us);
+    Serial.println("IMU");
+    printVector("Acceleration", "g", sample.acceleration_g);
+    printVector("Angular rate", "deg/s", sample.angularRate_degPerSec);
+    printVector("Magnetic field", "mG", sample.magneticField_mG);
+    printVector("Linear acceleration", "g", sample.linearAcceleration_g);
+    Serial.printf("  Linear acceleration valid: %s\n", sample.linearAccelerationValid ? "yes" : "no");
+    printVector("Euler XYZ", "deg", sample.eulerXyz_deg);
+    printVector("Roll, pitch, yaw", "deg", sample.rollPitchYaw_deg, "roll", "pitch", "yaw");
+    printRotation("Orientation quaternion", sample.orientation);
+    Serial.printf("  Temperature (C): %.2f\n", sample.temperature_C);
+
+    Serial.println("Estimator");
+    Serial.printf("  Valid: Attitude=%s  Home=%s  LeveledHome=%s  Velocity=%s\n",
+                  estimate.attitudeValid ? "yes" : "no", estimate.homeValid ? "yes" : "no",
+                  estimate.leveledHomeValid ? "yes" : "no", estimate.velocityValid ? "yes" : "no");
+    printRotation("World from Wand", estimate.qWorldFromWand);
+    printRotation("Home from Wand", estimate.qHomeFromWand);
+    printRotation("LeveledHome from Wand", estimate.qLeveledHomeFromWand);
+    printVector("Linear acceleration in World", "m/s^2", estimate.linearAccelWorld_mps2);
+    printVector("Velocity in World", "m/s", estimate.velocityWorld_mps);
+    printVector("Velocity in Wand", "m/s", estimate.velocityWand_mps);
+    printVector("Velocity in Home", "m/s", estimate.velocityHome_mps);
+    printVector("Velocity in LeveledHome", "m/s", estimate.velocityLeveledHome_mps);
 }
 }  // namespace
 
 // Initialize the bench interface and the existing MPU9250 hardware configuration.
 void setup() {
+#if !ARDUINO_USB_CDC_ON_BOOT
+    // Queue a full report on UART so printing does not hold up sensor polling.
+    Serial.setTxBufferSize(2048);
+#endif
     Serial.begin(115200);
     if (homeButtonPin >= 0) {
         pinMode(homeButtonPin, INPUT_PULLUP);
@@ -147,17 +169,11 @@ void setup() {
     driverReady = driver.begin();
     Serial.println(driverReady ? "# Sensor ready. Wait for attitude to settle."
                                : "# Sensor setup failed. Check wiring and address, then send r.");
-    Serial.println("# h: set Home; v: start velocity while held still; c: calibrate; r: restart");
-    Serial.println("t_us,attitude_valid,home_valid,leveled_home_valid,velocity_valid,"
-                   "q_world_w,q_world_x,q_world_y,q_world_z,"
-                   "q_home_w,q_home_x,q_home_y,q_home_z,"
-                   "q_leveled_w,q_leveled_x,q_leveled_y,q_leveled_z,"
-                   "a_world_x,a_world_y,a_world_z,v_world_x,v_world_y,v_world_z,"
-                   "v_wand_x,v_wand_y,v_wand_z,v_home_x,v_home_y,v_home_z,"
-                   "v_leveled_x,v_leveled_y,v_leveled_z");
+    Serial.println("# While still, send h to set Home and start velocity, or v to re-zero velocity.");
+    Serial.println("# c: calibrate; r: restart");
 }
 
-// Poll at the sensor rate; CSV logging has its own slower cadence.
+// Poll at the sensor rate and print only fresh readings at the slower display cadence.
 void loop() {
     pollControls();
     if (!driverReady) {
@@ -165,15 +181,19 @@ void loop() {
         delay(10);
         return;
     }
-    if (driver.updateRead() && estimator.update(driver.sample())) {
-        applyPendingCommands(driver.sample().timestamp_us);
+    if (!driver.updateRead()) {
+        estimator.expireIfStale(micros());
+        return;
     }
-
-    const uint32_t now_us = micros();
-    estimator.expireIfStale(now_us);
-    if (now_us - lastPrint_us >= printInterval_us) {
-        lastPrint_us = now_us;
-        printEstimate(estimator.latest());
+    const IMUDriver::SampleData& sample = driver.sample();
+    if (!estimator.update(sample)) {
+        estimator.expireIfStale(micros());
+        return;
+    }
+    applyPendingCommands(sample.timestamp_us);
+    if (sample.timestamp_us - lastPrint_us >= printInterval_us) {
+        lastPrint_us = sample.timestamp_us;
+        printSample(sample, estimator.latest());
     }
 }
 

@@ -28,7 +28,6 @@ public:
         Eigen::Quaternionf qSensorFromWand = Eigen::Quaternionf::Identity();
         uint32_t filterSettling_us = 3000000;
         uint32_t maximumGap_us = 100000;
-        uint32_t velocityWindow_us = 1000000;
     };
 
     // Set the mounting rotation and timing for this prototype.
@@ -41,10 +40,10 @@ public:
     // Expire the current reading during a dropout. Use the same clock as the driver.
     void expireIfStale(uint32_t now_us);
 
-    // Capture full and leveled Home from the current attitude. True means full Home was saved.
+    // Capture Home and start velocity from zero. The caller confirms rest.
     bool setHome();
 
-    // Zero velocity and start a short integration window. The caller confirms rest.
+    // Start or restart velocity from zero without moving Home. The caller confirms rest.
     bool startVelocityFromRest();
 
     // Access the current result, including validity and the source timestamp.
@@ -63,7 +62,6 @@ private:
     Eigen::Quaternionf qWorldFromHome_ = Eigen::Quaternionf::Identity();
     Eigen::Quaternionf qWorldFromLeveledHome_ = Eigen::Quaternionf::Identity();
     uint32_t usableSince_us_ = 0;
-    uint32_t velocityStarted_us_ = 0;
     bool hasSample_ = false;
     bool settling_ = false;
     bool hasHome_ = false;
