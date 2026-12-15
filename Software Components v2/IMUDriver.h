@@ -18,8 +18,6 @@ public:
         bool initializeWire = true;  // Set false when the caller has started the bus.
     };
 
-    enum class CalibrationSource { Defaults, Restored, Measured };
-
     // Snapshot of one successful sensor read. Orientation and linear acceleration
     // use the fork's aircraft convention and sensor axes respectively.
     struct SensorData {
@@ -39,65 +37,72 @@ public:
     IMUDriver(const IMUDriver&) = delete;
     IMUDriver& operator=(const IMUDriver&) = delete;
 
-    // Connect with the ESP32-S3 bench configuration or supply explicit settings.
+    // Restore saved calibration by default. Missing or invalid data leaves sensor defaults.
     bool begin();
-    bool begin(const Config& config, TwoWire& wire = Wire);
+    bool begin(const Config& config, TwoWire& wire = Wire, bool loadSavedData = true);
 
     // Advance the MPU9250 once. Read the fields you need after a successful update.
     bool updateRead();
 
     // These getters read the library's latest values without another I2C transaction.
-    uint32_t getTimestamp_us() const { return timestamp_us_; }
-    float getTemperature() const { return sensor_.getTemperature(); }  // Celsius
+    uint32_t get_timestamp_us() const { return timestamp_us_; }
+    float get_temperature() const { return sensor_.getTemperature(); }  // Celsius
     bool hasValidLinearAcceleration() const { return sensor_.hasValidLinearAcceleration(); }
 
     // Sensor axes, including gravity (g).
-    Eigen::Vector3f getAcceleration() const {
+    Eigen::Vector3f get_acceleration() const {
         return {sensor_.getAccX(), sensor_.getAccY(), sensor_.getAccZ()};
     }
 
     // Gyroscope rates in degrees per second.
-    Eigen::Vector3f getAngularRate() const {
+    Eigen::Vector3f get_angularRate() const {
         return {sensor_.getGyroX(), sensor_.getGyroY(), sensor_.getGyroZ()};
     }
 
     // The magnetometer updates independently and may repeat its last reading (mG).
-    Eigen::Vector3f getMagneticField() const {
+    Eigen::Vector3f get_magneticField() const {
         return {sensor_.getMagX(), sensor_.getMagY(), sensor_.getMagZ()};
     }
 
     // Gravity-compensated acceleration in sensor axes (g).
-    Eigen::Vector3f getLinearAcceleration() const {
+    Eigen::Vector3f get_linearAcceleration() const {
         return {sensor_.getLinearAccX(), sensor_.getLinearAccY(), sensor_.getLinearAccZ()};
     }
 
     // The fork reverses pitch and yaw signs for XYZ Euler angles (degrees).
-    Eigen::Vector3f getEulerXyz() const {
+    Eigen::Vector3f get_eulerXyz() const {
         return {sensor_.getEulerX(), sensor_.getEulerY(), sensor_.getEulerZ()};
     }
 
     // Aircraft roll, pitch and yaw in degrees.
-    Eigen::Vector3f getRollPitchYaw() const {
+    Eigen::Vector3f get_rollPitchYaw() const {
         return {sensor_.getRoll(), sensor_.getPitch(), sensor_.getYaw()};
     }
 
     // Eigen's quaternion constructor takes the scalar component first.
-    Eigen::Quaternionf getOrientation() const {
+    Eigen::Quaternionf get_orientation() const {
         return Eigen::Quaternionf(sensor_.getQuaternionW(), sensor_.getQuaternionX(),
                                   sensor_.getQuaternionY(), sensor_.getQuaternionZ());
     }
 
     // Pack all fields only when a complete snapshot is needed.
-    SensorData getSensorData() const;
+    SensorData get_sensorData() const;
 
-    // Report where the currently applied calibration came from after a successful begin().
-    CalibrationSource calibrationSource() const { return calibrationSource_; }
+    // Calibration =============================================================
+    // Keep the IMU level and still. Preserves the current magnetometer correction.
+    void calibrateAccelGyro();
+
+    // Rotate through all axes in figure eights until this blocking call returns.
+    void calibrateMagnetometer();
 
     // Guide both blocking steps over Serial. Returns true once the new calibration is saved.
     bool calibrateAndSave(Print& serial);
 
-    // Persist a measured or restored calibration. Defaults are never written.
-    bool saveCalibration() const;
+    // Save all current coefficients, including unchanged axes after a partial calibration.
+    bool saveCalibration();
+
+    // Reload calibration on demand. Missing or invalid records leave the IMU alone.
+    bool loadCalibration();
 
 private:
     // This field order is the on-flash layout. Bias units match the MPU9250 setters.
@@ -109,12 +114,11 @@ private:
     };
     static_assert(sizeof(CalibrationData) == 48, "Unexpected calibration record layout");
 
-    bool resetSensor(const CalibrationData* calibration = nullptr);
-    void calibrateAccelGyro(CalibrationData& measured);
-    void calibrateMagnetometer(CalibrationData& measured);
-    void restorePreviousCalibration(Print& serial);
-
-    static bool loadCalibration(CalibrationData& calibration);
+    // The returned snapshot is overwritten by the next getter or setter call.
+    const CalibrationData& get_calibrationData();
+    bool set_calibrationData(const CalibrationData& data);
+    static bool readSavedCalibration(CalibrationData& data);
+    bool resetSensor();
     static bool isValidCalibration(const CalibrationData& calibration);
 
     MPU9250 sensor_{};
@@ -122,6 +126,5 @@ private:
     TwoWire* wire_ = nullptr;
     uint32_t timestamp_us_ = 0;
     CalibrationData calibration_{};
-    CalibrationSource calibrationSource_ = CalibrationSource::Defaults;
     bool ready_ = false;
 };

@@ -20,7 +20,8 @@ bool isValidHardwareBias(float bias) {
 // Startup and sensor setup
 bool IMUDriver::begin() {
     Config config;
-    // =============== Default settings for resolution ========
+
+    // =============== Default settings for sensor resolution ========
 
     // Measurement ranges
     config.sensorSettings.accel_fs_sel = ACCEL_FS_SEL::A8G;
@@ -37,48 +38,31 @@ bool IMUDriver::begin() {
     return begin(config);
 }
 
-bool IMUDriver::begin(const Config& config, TwoWire& wire) {
+bool IMUDriver::begin(const Config& config, TwoWire& wire, bool loadSavedData) {
     ready_ = false;
     config_ = config;
     wire_ = &wire;
-    calibration_ = CalibrationData{};
-    calibrationSource_ = CalibrationSource::Defaults;
 
     if (config_.initializeWire && !wire.begin(config_.sdaPin, config_.sclPin, config_.i2cClock_Hz)) {
         return false;
     }
 
-    CalibrationData saved;
-    const bool hasSavedCalibration = loadCalibration(saved);
-    ready_ = resetSensor(hasSavedCalibration ? &saved : nullptr);
-    if (ready_ && hasSavedCalibration) {
-        calibration_ = saved;
-        calibrationSource_ = CalibrationSource::Restored;
+    // The setter already resets the sensor, so startup needs only one hardware setup.
+    if (loadSavedData) {
+        CalibrationData saved;
+        if (readSavedCalibration(saved)) {
+            return set_calibrationData(saved);
+        }
     }
-    return ready_;
+    return resetSensor();
 }
 
-// Reset the filter and factory trim before applying offsets. The accelerometer
-// setter adjusts the existing trim, so applying it twice would accumulate bias.
-bool IMUDriver::resetSensor(const CalibrationData* calibration) {
+// Clear the library's bias accumulators and restart the hardware and filter.
+bool IMUDriver::resetSensor() {
     timestamp_us_ = 0;
     sensor_ = MPU9250{};
-    if (!sensor_.setup(config_.i2cAddress, config_.sensorSettings, *wire_)) {
-        return false;
-    }
-    if (!calibration) {
-        return true;
-    }
-
-    const auto& acc = calibration->accelerometerBias;
-    const auto& gyro = calibration->gyroscopeBias;
-    const auto& mag = calibration->magnetometerBias;
-    const auto& scale = calibration->magnetometerScale;
-    sensor_.setAccBias(acc[0], acc[1], acc[2]);
-    sensor_.setGyroBias(gyro[0], gyro[1], gyro[2]);
-    sensor_.setMagBias(mag[0], mag[1], mag[2]);
-    sensor_.setMagScale(scale[0], scale[1], scale[2]);
-    return sensor_.isConnected();
+    ready_ = sensor_.setup(config_.i2cAddress, config_.sensorSettings, *wire_);
+    return ready_;
 }
 
 // Keep the read time stable even if the caller requests data later in the loop.
@@ -92,54 +76,112 @@ bool IMUDriver::updateRead() {
 }
 
 // Assemble a snapshot from the same getters used for individual readings.
-IMUDriver::SensorData IMUDriver::getSensorData() const {
+IMUDriver::SensorData IMUDriver::get_sensorData() const {
     SensorData data;
-    data.timestamp_us = getTimestamp_us();
-    data.acceleration_g = getAcceleration();
-    data.angularRate_degPerSec = getAngularRate();
-    data.magneticField_mG = getMagneticField();
-    data.linearAcceleration_g = getLinearAcceleration();
-    data.eulerXyz_deg = getEulerXyz();
-    data.rollPitchYaw_deg = getRollPitchYaw();
-    data.orientation = getOrientation();
-    data.temperature_C = getTemperature();
+    data.timestamp_us = get_timestamp_us();
+    data.acceleration_g = get_acceleration();
+    data.angularRate_degPerSec = get_angularRate();
+    data.magneticField_mG = get_magneticField();
+    data.linearAcceleration_g = get_linearAcceleration();
+    data.eulerXyz_deg = get_eulerXyz();
+    data.rollPitchYaw_deg = get_rollPitchYaw();
+    data.orientation = get_orientation();
+    data.temperature_C = get_temperature();
     data.linearAccelerationValid = hasValidLinearAcceleration();
     return data;
 }
 
-// Guided calibration =========================================================
+// Calibration data ===========================================================
+// Getter and Setter =========================================================
+// Refresh the shared snapshot from the library before every read.
+const IMUDriver::CalibrationData& IMUDriver::get_calibrationData() {
+    for (uint8_t axis = 0; axis < 3; ++axis) {
+        calibration_.accelerometerBias[axis] = sensor_.getAccBias(axis);
+        calibration_.gyroscopeBias[axis] = sensor_.getGyroBias(axis);
+        calibration_.magnetometerBias[axis] = sensor_.getMagBias(axis);
+        calibration_.magnetometerScale[axis] = sensor_.getMagScale(axis);
+    }
+    return calibration_;
+}
+
+// setAccBias adjusts the existing hardware trim. Reset before applying a full record
+// so a second load starts from the same baseline as the first.
+bool IMUDriver::set_calibrationData(const CalibrationData& data) {
+    if (!isValidCalibration(data) || !resetSensor()) {
+        return false;
+    }
+
+    const auto& acc = data.accelerometerBias;
+    const auto& gyro = data.gyroscopeBias;
+    const auto& mag = data.magnetometerBias;
+    const auto& scale = data.magnetometerScale;
+    sensor_.setAccBias(acc[0], acc[1], acc[2]);
+    sensor_.setGyroBias(gyro[0], gyro[1], gyro[2]);
+    sensor_.setMagBias(mag[0], mag[1], mag[2]);
+    sensor_.setMagScale(scale[0], scale[1], scale[2]);
+
+    ready_ = sensor_.isConnected();
+    if (ready_) {
+        calibration_ = data;
+    }
+    return ready_;
+}
+
+// Calibration procedures =====================================================
+// Copy the old snapshot because the next getter overwrites it after the reset.
+void IMUDriver::calibrateAccelGyro() {
+    if (!ready_) {
+        return;
+    }
+
+    CalibrationData data = get_calibrationData();
+    if (!resetSensor()) {
+        return;
+    }
+
+    sensor_.calibrateAccelGyro();
+    const CalibrationData& measured = get_calibrationData();
+    for (uint8_t axis = 0; axis < 3; ++axis) {
+        data.accelerometerBias[axis] = measured.accelerometerBias[axis];
+        data.gyroscopeBias[axis] = measured.gyroscopeBias[axis];
+    }
+
+    // Reapply both groups after the library's internal hardware reset.
+    ready_ = sensor_.isConnected() && set_calibrationData(data);
+}
+
+// The library applies magnetometer bias and scale in software during calibration.
+void IMUDriver::calibrateMagnetometer() {
+    if (!ready_) {
+        return;
+    }
+
+    sensor_.calibrateMag();
+    ready_ = sensor_.isConnected() && isValidCalibration(get_calibrationData());
+}
+
+// Guide both blocking measurements and write flash only after both succeed.
 bool IMUDriver::calibrateAndSave(Print& serial) {
     if (!ready_) {
         serial.println("IMU unavailable. Call begin() before calibration.");
         return false;
     }
 
-    CalibrationData measured;
     serial.println("1/2 Accelerometer and gyro: place the IMU level and keep it still.");
     delay(stationarySetup_ms);
-
-    // Start with factory trim so previous offsets do not affect the measurement.
-    if (!resetSensor()) {
-        restorePreviousCalibration(serial);
-        return false;
-    }
-    calibrateAccelGyro(measured);
-    if (!sensor_.isConnected()) {
-        restorePreviousCalibration(serial);
+    calibrateAccelGyro();
+    if (!ready_) {
+        serial.println("Accel/gyro calibration failed. Call begin() and retry.");
         return false;
     }
 
     serial.println("2/2 Magnetometer: move in figure eights, rotating through all axes until done.");
-    calibrateMagnetometer(measured);
+    calibrateMagnetometer();
     serial.println("Movement complete. You can stop.");
-
-    // Keep the previous record until the whole new set is valid and applied.
-    if (!sensor_.isConnected() || !isValidCalibration(measured) || !resetSensor(&measured)) {
-        restorePreviousCalibration(serial);
+    if (!ready_) {
+        serial.println("Magnetometer calibration failed. Call begin() and retry.");
         return false;
     }
-    calibration_ = measured;
-    calibrationSource_ = CalibrationSource::Measured;
 
     if (!saveCalibration()) {
         serial.println("Calibration active but not saved. Retry saveCalibration().");
@@ -149,38 +191,15 @@ bool IMUDriver::calibrateAndSave(Print& serial) {
     return true;
 }
 
-// Measure stationary accelerometer and gyroscope offsets.
-void IMUDriver::calibrateAccelGyro(CalibrationData& measured) {
-    sensor_.calibrateAccelGyro();
-    for (uint8_t axis = 0; axis < 3; ++axis) {
-        measured.accelerometerBias[axis] = sensor_.getAccBias(axis);
-        measured.gyroscopeBias[axis] = sensor_.getGyroBias(axis);
-    }
-}
-
-// The library collects field extremes during rotation to estimate bias and scale.
-void IMUDriver::calibrateMagnetometer(CalibrationData& measured) {
-    sensor_.calibrateMag();
-    for (uint8_t axis = 0; axis < 3; ++axis) {
-        measured.magnetometerBias[axis] = sensor_.getMagBias(axis);
-        measured.magnetometerScale[axis] = sensor_.getMagScale(axis);
-    }
-}
-
-// Both phases change the sensor in place. Leave flash untouched on failure.
-void IMUDriver::restorePreviousCalibration(Print& serial) {
-    ready_ = resetSensor(&calibration_);
-    if (ready_) {
-        serial.println("Calibration failed. Previous settings restored.");
-    } else {
-        serial.println("Calibration failed. Check the IMU connection and call begin() again.");
-    }
-}
-
 // Calibration storage ========================================================
-// Only persist coefficients that were successfully applied.
-bool IMUDriver::saveCalibration() const {
-    if (!ready_ || calibrationSource_ == CalibrationSource::Defaults) {
+// Save the current library values in the existing 48-byte flash format.
+bool IMUDriver::saveCalibration() {
+    if (!ready_) {
+        return false;
+    }
+
+    const CalibrationData& data = get_calibrationData();
+    if (!isValidCalibration(data)) {
         return false;
     }
 
@@ -189,19 +208,27 @@ bool IMUDriver::saveCalibration() const {
         return false;
     }
 
-    return preferences.putBytes(calibrationKey, &calibration_, sizeof(calibration_)) == sizeof(calibration_);
+    const size_t written = preferences.putBytes(calibrationKey, &data, sizeof(data));
+    preferences.end();
+    return written == sizeof(data);
 }
 
-// Treat any unreadable or malformed record as absent. Opening read-only never creates the namespace.
-bool IMUDriver::loadCalibration(CalibrationData& calibration) {
+// Reload without disturbing the running sensor if the flash record is unusable.
+bool IMUDriver::loadCalibration() {
+    CalibrationData saved;
+    return ready_ && readSavedCalibration(saved) && set_calibrationData(saved);
+}
+
+// Check the record before choosing between saved calibration and startup defaults.
+bool IMUDriver::readSavedCalibration(CalibrationData& data) {
     Preferences preferences;
     if (!preferences.begin(calibrationNamespace, true)) {
         return false;
     }
 
-    // getBytes rejects oversized records and returns the actual size for shorter ones.
-    const size_t bytesRead = preferences.getBytes(calibrationKey, &calibration, sizeof(calibration));
-    return bytesRead == sizeof(calibration) && isValidCalibration(calibration);
+    const size_t bytesRead = preferences.getBytes(calibrationKey, &data, sizeof(data));
+    preferences.end();
+    return bytesRead == sizeof(data) && isValidCalibration(data);
 }
 
 // Use the same checks for freshly measured coefficients and records read from flash.
