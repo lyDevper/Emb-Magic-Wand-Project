@@ -6,6 +6,7 @@ fig = figure('Name', 'Wand IMU Dashboard', 'NumberTitle', 'off', ...
     'Color', 'w', 'Units', 'normalized', 'Position', [0.05 0.07 0.88 0.82]);
 view.figure = fig;
 view.update = @update;
+view.acknowledge = @acknowledge;
 control(fig, 'text', [0.025 0.957 0.123 0.028], 'Orientation frame');
 poseFrame = control(fig, 'popupmenu', [0.151 0.957 0.094 0.035], {'World', 'Home'});
 control(fig, 'text', [0.26 0.957 0.13 0.028], 'Acceleration frame');
@@ -13,9 +14,14 @@ accelFrame = control(fig, 'popupmenu', [0.40 0.957 0.12 0.035], {'Sensor', 'Home
 homeButton = control(fig, 'pushbutton', [0.54 0.957 0.12 0.035], 'Set Home');
 restButton = control(fig, 'pushbutton', [0.67 0.957 0.13 0.035], 'Confirm Rest');
 pauseButton = control(fig, 'togglebutton', [0.82 0.957 0.15 0.035], 'Pause View');
+homeSent = [];
+restSent = [];
+notice = '';
+noticeTime = [];
+pauseButton.Callback = @togglePause;
 if serialMode
-    homeButton.Callback = @(~, ~) sendCommand('h');
-    restButton.Callback = @(~, ~) sendCommand('v');
+    homeButton.Callback = @(~, ~) request('h');
+    restButton.Callback = @(~, ~) request('v');
 else
     set([homeButton restButton], 'Enable', 'off');
 end
@@ -93,14 +99,63 @@ poseFrame.Callback = @(~, ~) changePoseFrame();
 accelFrame.Callback = @(~, ~) changeAccelerationFrame();
 drawScenes();
 
-%% Render current history and last valid sample
-    function update(times, values, sample, age, rate, counts)
-        if pauseButton.Value
-            pauseButton.String = 'Resume View';
-            status.String = 'View paused. Receiving data.';
+%% Controls
+    function togglePause(button, ~)
+        if button.Value
+            button.String = 'Resume View';
+            status.String = 'View paused. Acquisition continues.';
+        else
+            button.String = 'Pause View';
+            status.String = 'Resuming live view...';
+        end
+        drawnow nocallbacks
+    end
+
+    function request(command)
+        % A successful serial write is not proof the firmware accepted the request.
+        try
+            sendCommand(command);
+        catch err
+            errordlg(err.message, 'Wand command failed', 'non-modal');
             return;
         end
-        pauseButton.String = 'Pause View';
+        if command == 'h'
+            homeSent = tic;
+            homeButton.String = 'Home sent...';
+        else
+            restSent = tic;
+            restButton.String = 'Rest sent...';
+        end
+    end
+
+    function acknowledge(command)
+        % Only the device's home_id change or stop event confirms the action.
+        if command == 'h' && ~isempty(homeSent)
+            homeSent = [];
+            homeButton.String = 'Set Home';
+            notice = 'Home captured';
+            noticeTime = tic;
+        elseif command == 'v' && ~isempty(restSent)
+            restSent = [];
+            restButton.String = 'Confirm Rest';
+            notice = 'Rest confirmed';
+            noticeTime = tic;
+        end
+    end
+
+%% Render current history and last valid sample
+    function update(times, values, sample, age, rate, counts)
+        if ~isempty(homeSent) && toc(homeSent) > 2
+            homeSent = [];
+            homeButton.String = 'Retry Home';
+        end
+        if ~isempty(restSent) && toc(restSent) > 2
+            restSent = [];
+            restButton.String = 'Retry Rest';
+        end
+        if pauseButton.Value
+            return;
+        end
         if ~isempty(times)
             timeRight = max(config.history_s, times(end));
             visible = times >= timeRight - config.history_s;
@@ -124,6 +179,9 @@ drawScenes();
             mode = sprintf('Stream stale (%.1f s)', age);
         end
         drawScenes();
+        if ~isempty(noticeTime) && toc(noticeTime) < 1.5
+            mode = [notice '  |  ' mode];
+        end
         status.String = sprintf('%s  |  %.1f packets/s  |  %d missing  |  %d malformed  |  %s', ...
             char(config.source), rate, counts(1), counts(2), mode);
     end
@@ -162,6 +220,7 @@ drawScenes();
     function changePoseFrame()
         setPoseCamera();
         drawScenes();
+        drawnow nocallbacks
     end
 
     function changeAccelerationFrame()
@@ -169,6 +228,7 @@ drawScenes();
         setVectorLimits(accelView.axes, 1);
         accelView.axes.CameraViewAngleMode = 'auto';
         drawScenes();
+        drawnow nocallbacks
     end
 
     function showPose(q, frame)
