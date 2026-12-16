@@ -13,8 +13,8 @@ public:
         uint32_t maximumGap_us = 100000;
 
         float sampleRate_Hz = 200.0f;
-        float accelerationCutoff_Hz = 15.0f;
-        float velocityCutoff_Hz = 0.1f;
+        float accelerationCutoff_Hz = 18.0f;
+        float velocityCutoff_Hz = 0.07f;
         bool enableLPF = true;
         bool enableHPF = true;
         bool enableZUPT = true;

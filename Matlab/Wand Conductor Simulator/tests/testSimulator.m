@@ -1,63 +1,88 @@
-function testSimulator
+function testSimulator()
 %TESTSIMULATOR Run from the simulator root with addpath tests; testSimulator
-p = struct('mass',1,'ratio',.9,'spring',16,'gain',6,'radius',.8, ...
-    'depth',1,'scale',10,'velocityDrive',false);
-m = wand.mouseMotion([2 2],0,[],p.scale);
-[H,s] = wand.valley(m,[],p,0);
-assert(isequal(H,flipud(H),fliplr(H)));
-[m,dt] = wand.mouseMotion([.5 3.5],.05,m,p.scale);
-assert(dt == .05 && m.velocity_mps(1)<0 && m.linAccel_mps2(2)>0);
-for k = 1:80
-    [H,s] = wand.valley(m,s,p,dt);
-end
-assert(H(1,1)<1e-5 && all(H(:)>=0 & H(:)<=1));
-p.velocityDrive = true;
-[~,s] = wand.valley(m,[],p,dt);
-assert(s.position(1)<2 && s.position(2)>2);
+testCursorDynamics();
+testTiltGravity();
+testValleyHeight();
 
-% Rest, packet loss and reference changes have different position semantics.
+%% Packet timing and both mock inputs
 sample = struct('signals',ones(5,3),'time_s',0,'newTimeline',false, ...
-    'homeChanged',false,'gap',false,'stopUpdate',false);
-prev = wand.packetMotion(sample,[],false);
+    'homeChanged',false,'gap',false,'homePose',[1 0 0 0]);
+prev = wand.input.packetMotion(sample,[],false);
 sample.time_s = .1;
-sample.signals(5,:) = 3;
-prev = wand.packetMotion(sample,prev,false);
-assert(all(abs(prev.position_m-.2)<1e-9));
-sample.time_s = .2;
-for flag = ["gap","stopUpdate"]
-    sample.(flag) = true;
-    held = wand.packetMotion(sample,prev,false);
-    assert(isequal(held.position_m,prev.position_m));
-    sample.(flag) = false;
-end
-sample.homeChanged = true;
-reset = wand.packetMotion(sample,prev,false);
-assert(all(reset.position_m==0));
+[~,dt] = wand.input.packetMotion(sample,prev,false);
+assert(dt==.1);
+sample.gap = true;
+[~,dt] = wand.input.packetMotion(sample,prev,false);
+assert(dt==0);
+mock = wand.input.mouseForce([4 2],0,[]);
+assert(isequal(mock.linAccel_mps2,[3 0 0]));
+prev = wand.input.mouseMotion([2 2],0,[],10);
+mock = wand.input.mouseMotion([1 3],.05,prev,10);
+assert(mock.velocity_mps(1)<0 && mock.linAccel_mps2(2)>0);
 
-% Exercise the real timer, demo parser and graphics callbacks.
+%% Fragmented firmware calibration instructions and first telemetry bytes
+status = struct('active',true,'failed',false,'tail','','message','');
+status = wand.input.calibrationStatus(status,'1/2 Acceler');
+status = wand.input.calibrationStatus(status,sprintf('ometer\n2/2 Magnetometer\n'));
+assert(status.active && startsWith(status.message,'2/2'));
+failed = wand.input.calibrationStatus(status,sprintf('# Setup or calibration failed.\n'));
+assert(failed.failed && ~failed.active);
+[status,tail] = wand.input.calibrationStatus(status,sprintf('Calibration saved.\n# Settling for 3 s.\n<begin'));
+assert(~status.active && strcmp(tail,'<begin'));
+
+%% Exercise live figure, display modes, scaling and timer cleanup
 Run_WandConductor;
 fig = simulatorFigure;
 guard = onCleanup(@() delete(fig));
-pause(.6);
-initial = fig.UserData;
-assert(isequal(size(initial),[4 4]));
-source = findobj(fig,'Style','popupmenu','Value',1);
-for k = 1:numel(source)
-    item = source(k);
-    if strcmp(item.String{1},'Mouse')
-        item.Value = 2;
-        item.Callback(item,[]);
-    end
+pause(.7);
+assert(isequal(size(fig.UserData),[4 4]));
+source = dropdown(fig,'Mouse');
+source.Value = 2;
+source.Callback(source,[]);
+startTime = tic;
+while norm(fig.UserData-flipud(fig.UserData)) <= .01 && toc(startTime)<25
+    pause(.2);
 end
-pause(4);
-assert(norm(fig.UserData-initial)>.01 && all(isfinite(fig.UserData(:))));
-for k = 1:numel(source)
-    if ~strcmp(source(k).String{1},'Mouse')
-        source(k).Value = 2;
-    end
+assert(norm(fig.UserData-flipud(fig.UserData))>.01);
+style = dropdown(fig,'Blocks + curve');
+displayMode = dropdown(fig,'Cursor');
+drive = dropdown(fig,'Acceleration driven');
+drive.Value = 2;
+for k = [2 3 1]
+    style.Value = k;
+    displayMode.Value = k;
+    pause(.5);
 end
-pause(.6);
-assert(any(strcmp(get(timerfindall('Name','WandConductorReader'),'Running'),'on')));
+buttons = findobj(fig,'Style','pushbutton','String','+');
+drive.Value = 3;
+pause(.7);
+assert(~isempty(findobj(fig,'Style','text','String','Gravity (cells/s²)','Visible','on')));
+readout = findobj(fig,'Tag','XYReadout');
+assert(startsWith(readout.String,'Tilt '));
+source.Value = 1;
+source.Callback(source,[]);
+pause(.4);
+assert(strcmp(dropdown(fig,'Mouse force').Visible,'off'));
+defaults = findobj(fig,'Style','pushbutton','String','Defaults');
+defaults.Callback(defaults,[]);
+assert(drive.Value==1 && strcmp(dropdown(fig,'Mouse force').Visible,'on'));
+for k = 1:2
+    buttons(k).Callback(buttons(k),[]);
+end
+pause(.5);
+assert(strcmp(get(timerfindall('Name','WandConductorReader'),'Running'),'on'));
 clear guard
-disp('Conductor tests passed')
+disp('Conductor V2 tests passed')
+end
+
+function control = dropdown(fig,first)
+% Identify a menu by its first option.
+menus = findobj(fig,'Style','popupmenu');
+for k = 1:numel(menus)
+    if strcmp(menus(k).String{1},first)
+        control = menus(k);
+        return
+    end
+end
+error('Missing dropdown %s',first);
 end

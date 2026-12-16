@@ -1,5 +1,8 @@
-function fig = WandDashboard(config)
+function fig = WandDashboard(config, createView)
 %WANDDASHBOARD Acquire samples and update the live dashboard.
+if nargin < 2
+    createView = @WandDashboardView;
+end
 
 %% Source and display
 demo = config.source == "demo";
@@ -7,13 +10,15 @@ port = [];
 if ~demo
     port = serialport(config.port, config.baud);
 end
-view = WandDashboardView(config, ~demo, @sendCommand);
+view = createView(config, ~demo, @sendCommand);
 fig = view.figure;
 
 %% Bounded history and stream counters
 capacity = 4096;
 times = nan(capacity, 1);
-signals = nan(capacity, 15);
+trackMotion = isfield(view, 'motionSample');
+signalCount = 15 + 9 * trackMotion; % Optional position and two wand tip frames.
+signals = nan(capacity, signalCount);
 written = 0;
 parser = [];
 latest = [];
@@ -48,20 +53,32 @@ start(reader);
         end
 
         if ~isempty(chunk)
-            [parser, packets] = readWandDashboardPackets(parser, chunk);
+            [parser, packets, messages] = readWandDashboardPackets(parser, chunk);
+            if isfield(view, 'deviceMessage')
+                for j = 1:numel(messages)
+                    view.deviceMessage(messages{j});
+                end
+            end
             for k = 1:numel(packets)
                 sample = packets{k};
                 if sample.newTimeline
                     written = 0;
                     lastStopUpdate = -Inf;
                 end
-                if written > 0 && (sample.gap || now_s - lastArrival >= config.stale_s)
-                    appendRow(sample.time_s, nan(1, 15));
+                gap = sample.gap || now_s - lastArrival >= config.stale_s || ...
+                    (~isempty(latest) && sample.time_s - latest.time_s >= config.stale_s);
+                if written > 0 && gap
+                    appendRow(sample.time_s, nan(1, signalCount));
                 elseif written > 0 && sample.homeChanged
                     % Preserve sensor history across a change to the Home axes.
-                    appendRow(sample.time_s, [reshape(sample.signals(1:3, :).', 1, 9), nan(1, 6)]);
+                    appendRow(sample.time_s, [reshape(sample.signals(1:3, :).', 1, 9), nan(1, signalCount-9)]);
                 end
-                appendRow(sample.time_s, reshape(sample.signals.', 1, 15));
+                rowValues = reshape(sample.signals.', 1, 15);
+                if trackMotion
+                    % Integrate every packet even when rendering is paused or slower.
+                    rowValues = [rowValues view.motionSample(sample, gap)];
+                end
+                appendRow(sample.time_s, rowValues);
                 latest = sample;
                 if sample.homeChanged
                     view.acknowledge('h');

@@ -3,7 +3,7 @@
 #include <cmath>
 
 namespace {
-constexpr float gravity_mps2 = 9.80665f;
+constexpr float gravity_mps2 = 9.78323f; // g at Bangkok
 constexpr float minHorizontalProjection = 0.1f;
 constexpr uint32_t halfClockRange_us = uint32_t{1} << 31;
 

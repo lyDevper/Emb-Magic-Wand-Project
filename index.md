@@ -4,7 +4,7 @@ Since there are gonna be many more files and folders.
 
 - Play and Try IMU: Early sketches for reading the MPU9250, calibrating it, and saving and reloading calibration values from flash.
 
-- MPU9250_fixed: Modified MPU9250 library from hidekiakitai; that fixes gravity compensation. To be used instead of the original lib.
+- MPU9250_fixed: Modified MPU9250 library from hidekiakitai; that fixes gravity compensation. To be used instead of the original lib. (installed in arduino lib path)
 Includes tests and an ESP32 example.
 - IMUDriver: ESP32 library for reading the MPU9250, managing calibration, and getting fresh IMU samples.
 

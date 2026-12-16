@@ -24,8 +24,8 @@ bool IMUDriver::begin() {
     // =============== Default settings for sensor resolution ========
 
     // Measurement ranges
-    config.sensorSettings.accel_fs_sel = ACCEL_FS_SEL::A8G;
-    config.sensorSettings.gyro_fs_sel = GYRO_FS_SEL::G1000DPS;
+    config.sensorSettings.accel_fs_sel = ACCEL_FS_SEL::A4G;
+    config.sensorSettings.gyro_fs_sel = GYRO_FS_SEL::G500DPS;
     config.sensorSettings.mag_output_bits = MAG_OUTPUT_BITS::M16BITS;
 
     // Sampling frequency

@@ -1,7 +1,10 @@
-%% Launch from this folder. Serial uses the same firmware as Wand IMU Dashboard.
-config.source = "Mouse";    % Mouse, Demo or Serial
+%% Wand Conductor V2
+% Start in Mouse mode. Select Serial for the Estimate_LinVelo_Proto firmware.
+% The latest 4-by-4 normalized command matrix is in simulatorFigure.UserData.
+config = wand.defaultConfig();
+config.source = "Mouse";
 config.port = "COM9";
 config.baud = 115200;
-config.renderHz = 30;
-config.conductor = @wand.valley;
+
+%% Launch the dashboard
 simulatorFigure = wand.simulator(config);

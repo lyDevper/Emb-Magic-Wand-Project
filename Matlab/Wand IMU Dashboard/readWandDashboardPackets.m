@@ -1,4 +1,4 @@
-function [state, packets] = readWandDashboardPackets(state, bytes)
+function [state, packets, messages] = readWandDashboardPackets(state, bytes)
 %READWANDDASHBOARDPACKETS Assemble tagged JSON frames from arbitrary chunks.
 % Serial reads can end anywhere, including in the middle of a begin tag.
 if isempty(state)
@@ -6,6 +6,7 @@ if isempty(state)
         'malformed', 0, 'seq', NaN, 'timestamp', NaN, 'elapsed_us', 0, 'homeId', NaN);
 end
 packets = {};
+messages = {};
 maxLineBytes = 2048;
 bytes = [state.tail, reshape(char(bytes), 1, [])];
 lineEnds = find(bytes == newline);
@@ -30,6 +31,9 @@ for last = lineEnds
     elseif state.inside && ~isempty(line) && ~startsWith(line, '#')
         state.inside = false;
         state.malformed = state.malformed + 1;
+    elseif ~state.inside && ~isempty(line) && numel(line) <= maxLineBytes
+        % Calibration prompts arrive between frames, sometimes split across reads.
+        messages{end+1} = line; %#ok<AGROW>
     end
 end
 state.tail = bytes(first:end);
