@@ -1,4 +1,5 @@
 #include "TiltGravityConductor.h"
+#include "TestPatternConductor.h"
 
 #include <cmath>
 #include <cstdio>
@@ -114,6 +115,39 @@ protected:
     }
 };
 
+void testPatterns() {
+    using Mode = TestPatternConductor::Pattern;
+    TestPatternConductor p;
+    const auto& h = p.get_heightMatrix();
+    check(p.setAmplitude(0.5f) && p.setPeriod(1), "configure pattern");
+    check(!p.setPeriod(0) && !p.setAmplitude(1.1f) &&
+          !p.setAmplitude(std::numeric_limits<float>::quiet_NaN()), "reject invalid pattern settings");
+    check(p.update(0) && h.isZero(), "wave starts down");
+    check(p.update(200000) && near(h(0, 0), 0.5) && near(h(3, 1), 0), "wave left");
+    check(p.update(400000) && near(h(3, 1), 0.5), "wave travels right");
+    check(!p.update(400000) && p.update(800000) && near(h(3, 1), 0.5), "pause on gap");
+
+    p.setPattern(Mode::FLAT);
+    ConductorEngine& engine = p;
+    check(engine.update(MotionData{}) && h.isConstant(0.5f), "flat without orientation");
+    p.setPattern(Mode::SEQUENTIAL);
+    for (uint32_t i = 0; i <= 16; ++i) {
+        check(p.update(0xffff0000u + i * 62500u) && near(h.sum(), 0.5) &&
+              near(h((i / 4) % 4, i % 4), 0.5), "row order and timer wrap");
+    }
+    p.setPattern(Mode::DIAGONAL_WAVE);
+    check(p.update(0) && p.update(200000) && h(0, 0) > h(0, 1) &&
+          h(0, 1) == h(1, 0) && h(3, 3) == 0, "diagonal front");
+    p.setPattern(Mode::RIPPLE);
+    check(p.update(0) && p.update(250000) && h(1, 1) > 0 &&
+          h(1, 1) == h(2, 2) && h(0, 0) == 0, "ripple from center");
+    p.setPattern(Mode::BREATHING);
+    check(p.update(0) && p.update(250000) && p.update(500000) &&
+          h.isConstant(0.5f), "breathing peak");
+    p.reset();
+    check(!p.hasValidOutput() && p.update(500000) && h.isZero(), "pattern reset");
+}
+
 void testOverrides() {
     Ramp ramp;
     MotionData sample;
@@ -142,6 +176,7 @@ int runConductorTests() {
     testValley();
     testStream();
     testOverrides();
+    testPatterns();
     return failures;
 }
 

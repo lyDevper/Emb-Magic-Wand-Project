@@ -4,6 +4,54 @@
 
 The implemented C++ component takes a decoded Home orientation and produces a normalized 4×4 height matrix. Desktop tests passed and the ESP32-S3 test sketch compiled. Wireless decoding, physical motor calibration and live hardware testing remain separate integration work.
 
+## Bench test without a wand
+
+Use [TestPatternConductor](../conductor/TestPatternConductor.h) with the same
+4×4 matrix consumer as the tilt conductor. This Arduino example prints the
+top-left cell at 25 Hz. It sends no servo commands.
+
+```cpp
+#include "TestPatternConductor.h"
+
+TestPatternConductor conductor;
+
+void setup() {
+    Serial.begin(115200);
+    conductor.setPattern(TestPatternConductor::Pattern::WAVE);
+    conductor.setAmplitude(0.25f);
+    conductor.setPeriod(3.0f);
+}
+
+void loop() {
+    static uint32_t last = 0;
+    const uint32_t now = micros();
+    if (now - last < 40000) return;
+    last = now;
+    if (conductor.update(now)) {
+        Serial.println(conductor.get_heightMatrix()(0, 0), 4);
+    }
+}
+```
+
+The example shows the defaults. Amplitude is the maximum normalized height
+from 0 to 1. Period is the full cycle in seconds, rounded to whole microseconds
+and stored in a positive 32-bit unsigned interval. Invalid settings return
+`false` and leave the previous value unchanged.
+
+| Pattern | Movement |
+|---|---|
+| `FLAT` | Hold all cells at the selected amplitude. |
+| `SEQUENTIAL` | Raise one cell at a time in row order. A 16-second period gives each cell one second. |
+| `WAVE` | Travel from left to right, one column after another. |
+| `DIAGONAL_WAVE` | Travel from top left to bottom right. Use 2.6 seconds for the web page timing. |
+| `RIPPLE` | Spread from the center toward the corners. Use 2.1 seconds for the web page timing. |
+| `BREATHING` | Raise and lower all cells together. |
+
+Selecting a pattern or calling `reset()` restarts the cycle on the next sample.
+The inherited `update(MotionData)` also works without a valid orientation.
+As in the tilt engine, duplicate or old timestamps are rejected and gaps over
+250 ms pause the cycle for that update.
+
 ## 1. One sample through the pipeline
 
 ```mermaid

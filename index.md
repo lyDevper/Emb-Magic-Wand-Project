@@ -25,3 +25,7 @@ Includes tests and an ESP32 example.
 - Software Components: Contains .h and .c files to be really used in the arduino software. Prototype folders copy from this to include in the main sketch.
 
 
+Theater Stage Components : จากกริช
+- --> v1: แตกเป็นโมดูล .c .h
+- --> v2: แตกเป็น class wrapper (OOP)
+- --> v3: Remove web site hosting. ใช้ Serial กับ Python แทน
