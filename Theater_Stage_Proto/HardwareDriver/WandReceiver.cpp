@@ -1,4 +1,4 @@
-#include "../../Config.h"
+#include "../Config.h"
 #ifndef SIM_WAND_DATA
 #include "WandReceiver.h"
 #include "WandPacket.h"

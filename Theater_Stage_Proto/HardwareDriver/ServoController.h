@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
-#include "../../Config.h"
+#include "../Config.h"
 #ifndef SIM_SERVO_OUTPUT
 #include <Adafruit_PWMServoDriver.h>
 #endif

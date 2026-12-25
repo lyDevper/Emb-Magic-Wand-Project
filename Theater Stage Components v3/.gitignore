@@ -1,0 +1,9 @@
+.build/
+.deps/
+.venv/
+__pycache__/
+.pytest_cache/
+*.log
+*.egg-info/
+build/
+dist/

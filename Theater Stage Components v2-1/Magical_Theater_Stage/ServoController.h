@@ -24,7 +24,32 @@ private:
   StatusLED& led;
   Adafruit_PWMServoDriver pwm;
 
+  // มุมที่สั่ง (ไม่มี feedback) และระยะขยับต่อรอบ หน่วยเป็นองศา
+  float current[NUM_CELLS];
+  float target[NUM_CELLS];
+  float stepSize[NUM_CELLS];
+
+  // สถานะที่ใช้ข้ามรอบของ servo task
+  bool released  = false;
+  bool setupMode = false;
+  bool timedOut  = false;  // หยุดการเคลื่อนที่เพราะขาด frame
+  bool pcaOk     = true;
+  uint32_t lastFrameMs    = 0;
+  uint32_t lastPcaCheckMs = 0;
+
+  // ขั้นตอนใน run()
+  void initializeServos();
+  void processCommands();
+  void enterSetupMode(ServoCmdType type);
+  void processFrame();
+  void checkFrameTimeout();
+  void checkPCA9685();
+  void updateTrajectory();
+  void updateLEDStatus();
+
+  // คำนวณมุมและส่งพัลส์
   float pctToAngle(int ch, float pct);
   void writeAngle(int ch, float angle);
-  void computeSyncSteps(float current[], float target[], float stepSize[], float maxStep);
+  void writeCurrentAngles();
+  void computeSyncSteps();
 };

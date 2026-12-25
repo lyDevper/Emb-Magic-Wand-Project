@@ -1,5 +1,5 @@
 #include "ServoController.h"
-#include "../../Config.h"
+#include "../Config.h"
 #include "ServoQueue.h"
 #include "StatusLED.h"
 

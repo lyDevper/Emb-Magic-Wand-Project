@@ -14,13 +14,13 @@ public:
     };
 
     struct PhysicsParams {
-        float mass = 1;
-        float viscosity = 5;
+        float mass = 1; // virtual mass of the curcor; มวลสมมติของ cursor จุดที่หุบเหวยุบลง
+        float viscosity = 5; // คามหนืดสมมติ
     };
 
     struct SurfaceParams {
-        float depth = 1;
-        float radius = 0.8f;  // cells
+        float depth = 1; // ความลึกของหลุมที่ยุบตรง cursor
+        float radius = 0.8f;  // cells ; ปรับความกว้างของผิวโค้งหลุม
     };
 
     virtual ~ConductorEngine() = default;

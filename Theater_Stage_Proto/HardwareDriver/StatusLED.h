@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../../Config.h"
+#include "../Config.h"
 #include <atomic>
 
 // รหัสสถานะ (เรียงจากปกติ ไปจนถึงร้ายแรงที่สุด)

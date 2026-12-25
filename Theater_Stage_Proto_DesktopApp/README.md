@@ -3,9 +3,16 @@
 MATLAB R2025a desktop client for Theater_Stage_Proto. From this directory run
 
 ```matlab
-Run_Theater_Stage_Proto("demo")  % interactive synthetic display
+Run_Theater_Stage_Proto("demo")  % interactive synthetic display (demo)
+```
+To run:
+Disconnect the ESP32 from another program. Open MATLAB to execute
+```matlab
+serialportlist("available") % check for the ESP32 port
+```
+```matlab
 Run_Theater_Stage_Proto          % select a port and connect
-Run_Theater_Stage_Proto("COM9")  % connect, then press Start
+Run_Theater_Stage_Proto("COM9")  % connect, specifying the port, then press Start
 ```
 
 For live testing enable SIM_WAND_DATA and SIM_SERVO_OUTPUT on the ESP32. Close any other serial client. Opening the port can reset the board. With physical PWM enabled, the stage moves on boot and sends no S records. The app cannot detect firmware flags. With physical wand input and simulated output, connect and leave TX stopped to monitor only.

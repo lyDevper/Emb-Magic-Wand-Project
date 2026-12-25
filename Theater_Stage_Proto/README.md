@@ -1,6 +1,6 @@
 # Theater Stage Prototype
 
-Run the stage on a dual-core WEMOS LOLIN32 Lite with only a USB cable. Both simulation flags are enabled in Config.h. The ESP32 performs the real tilt dynamics, 4 x 4 surface generation, calibration and synchronized movement. The serial client supplies Home-relative orientation and receives commanded trajectories. There is no desktop UI or physical position feedback.
+Run the stage on a dual-core WEMOS LOLIN32 Lite with only a USB cable. Both simulation flags are enabled in Config.h. The ESP32 performs the real tilt dynamics, 4 x 4 surface generation, calibration and synchronized movement. The serial client supplies Home-relative orientation and receives commanded trajectories. The [MATLAB desktop app](../Theater_Stage_Proto_DesktopApp/README.md) displays commanded positions. The servos provide no physical position feedback.
 
 ## Build and run
 
@@ -22,6 +22,52 @@ Run the stage on a dual-core WEMOS LOLIN32 Lite with only a USB cable. Both simu
 | Off | Off | ESP-NOW | PCA9685 |
 
 **Physical output moves on boot.** With SIM_SERVO_OUTPUT off, the driver requests 0% (157 degrees) on channels 0 through 15, staggered by 150 ms each. Check clearance and linkage before enabling hardware. PCA9685 uses address 0x40, SDA 19, SCL 23 and 50 Hz PWM. The external status LED uses GPIO 25. A missing PCA at physical startup stops initialization with a fast blink. Simulation skips the PCA probe and startup delays.
+
+## Teammate guide to physical servos and valley tuning
+
+### Drive the physical stage from the desktop wand
+
+1. Check the startup movement and wiring above before uploading. Opening the serial port can trigger another startup.
+2. In [Config.h](Config.h), add `//` before **only** `#define SIM_SERVO_OUTPUT` for desktop input with physical servos.
+
+```cpp
+#define SIM_WAND_DATA       // Keep receiving W packets over USB.
+// #define SIM_SERVO_OUTPUT // Drive the PCA9685.
+```
+
+3. Rebuild and upload. The firmware uses `#ifdef`, so defining the flag as `0` still enables simulation.
+4. Connect the desktop app to the board and press **Start**. Physical output disables `S` telemetry. The app can show “Waiting for S records” while the servos are moving.
+
+For a physical ESP-NOW wand, comment out `#define SIM_WAND_DATA` too. To return to USB-only simulation, uncomment both flags and upload again.
+
+### Tune cursor motion and valley shape
+
+The cursor marks the lowest point of the valley. It starts at the center of the stage, `(2, 2)`, with zero velocity. [ConductorEngine.h](Conductor/ConductorEngine.h) defines two groups of settings.
+
+| Parameter | Default | Valid values | Effect |
+|---|---:|---|---|
+| `PhysicsParams.mass` | 1 | > 0 | Increase for longer coasting at the same viscosity. Tilt force scales with mass, so initial acceleration from rest stays the same. |
+| `PhysicsParams.viscosity` | 5 | ≥ 0 | Increase to slow the cursor sooner when the wand levels. Zero removes drag. |
+| `SurfaceParams.depth` | 1 | 0 to 1 | Controls how far the valley dips below full height. At 0 the stage is flat at 100%. At 0.6 the valley center is at 40%. |
+| `SurfaceParams.radius` | 0.8 cells | > 0 | Increase to widen the valley and lower more neighboring cells. Decrease for a narrower dip. |
+
+To try a quicker stop and a wider, shallower valley, insert this example inside `setup()` in [Theater_Stage_Proto.ino](Theater_Stage_Proto.ino) before the tasks start. This keeps the shared class defaults intact.
+
+```cpp
+ConductorEngine::PhysicsParams physics;
+physics.mass = 1.0f;
+physics.viscosity = 8.0f;
+conductor.setPhysics(physics);
+
+ConductorEngine::SurfaceParams surface;
+surface.depth = 0.6f;
+surface.radius = 1.2f;
+conductor.setSurface(surface);
+```
+
+Both setters reject invalid values and keep the previous settings. Test one parameter at a time with both simulation flags enabled. Use **Center** to watch the cursor coast and **Set Home** to reset its position and velocity. Compare the target grid first. The servo speed limit can delay the current grid.
+
+The [surface calculation](Conductor/ConductorEngine.cpp) samples only the 16 cell centers. The starting cursor lies between the four middle cells, so even at full depth the lowest displayed target can be above 0%.
 
 ## Design
 
@@ -59,11 +105,11 @@ flowchart LR
 | Theater_Stage_Proto.ino | Initialize queues, select input, create tasks and convert the matrix to a frame |
 | Config.h | Mode switches, UART rate, radio channel and pins |
 | SerialSimulator.h/.cpp | Bounded line reception, motion decoding and partial UART writes |
-| src/Conductor/ | Unmodified copy of Software Components v2/Conductor, including TestPatternConductor for future use |
-| src/HardwareDriver/ | Updated v2-1 controller, queues, types and LED plus WandReceiver and WandPacket |
+| Conductor/ | Unmodified copy of Software Components v2/Conductor, including TestPatternConductor for future use |
+| HardwareDriver/ | Updated v2-1 controller, queues, types and LED plus WandReceiver and WandPacket |
 | tests/check_serial.py | Offline protocol examples and optional live serial smoke test |
 
-Arduino builds the source subdirectories recursively under src. The sketch has no build-time dependency on the original project folders.
+Arduino compiles Components.cpp at the sketch root. It includes the implementation files in Conductor/ and HardwareDriver/ because Arduino does not automatically compile these folders. Add new component .cpp files there once. The sketch has no build-time dependency on the original project folders.
 
 ### Scheduling and ownership
 

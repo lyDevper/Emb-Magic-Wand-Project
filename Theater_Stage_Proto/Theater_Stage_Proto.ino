@@ -1,9 +1,9 @@
 #include "Config.h"
 #include "SerialSimulator.h"
-#include "src/Conductor/TiltGravityConductor.h"
-#include "src/HardwareDriver/ServoController.h"
+#include "Conductor/TiltGravityConductor.h"
+#include "HardwareDriver/ServoController.h"
 #ifndef SIM_WAND_DATA
-#include "src/HardwareDriver/WandReceiver.h"
+#include "HardwareDriver/WandReceiver.h"
 #endif
 
 ServoQueue servoQueue;

@@ -46,7 +46,8 @@ Theater Stage Components : จากกริช
 - --> v2-1: Refactor รวบ StatusLED และ ServoQueue ใส่แต่ละ .h แก้ชื่อ ตัดเว็บออก
 - --> v3: Remove web site hosting. ใช้ Serial กับ Python แทน
 
-Theater_Stage_Proto (25-12-2026)
+
+Theater_Stage_Proto (25-12-2026) 🎄
 - Bring Theater Stage Components v2-1, with Conductor (TiltGravity) to integrate; 
 - Sim serial for Wand data input, and Servo output.;; 
 - Desktop App at Theater_Stage_Proto_DesktopApp/; Sim mouse as wand orientation

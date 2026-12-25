@@ -34,6 +34,7 @@ const float    MAX_DEG_PER_SEC  = 300;    // ความเร็วสูง�
 const uint32_t FRAME_TIMEOUT_MS = 500;    // ไม่ได้ frame ใหม่นานเกินนี้ -> ค้างตำแหน่ง
 const float    MIN_STEP         = 0.05f;
 
+const float MAX_STEP = MAX_DEG_PER_SEC * PERIOD_MS / 1000.0f;  // องศาต่อรอบ (= 6)
 }  // namespace
 
 void ServoController::begin() {
@@ -68,7 +69,7 @@ void ServoController::writeAngle(int ch, float angle) {
 }
 
 // synchronized motion: ทุกช่องเริ่มและถึงเป้าพร้อมกัน
-void ServoController::computeSyncSteps(float current[], float target[], float stepSize[], float maxStep) {
+void ServoController::computeSyncSteps() {
   float maxDiff = 0;
   for (int ch = 0; ch < NUM_CELLS; ch++) {
     float d = fabsf(target[ch] - current[ch]);
@@ -76,148 +77,213 @@ void ServoController::computeSyncSteps(float current[], float target[], float st
   }
   for (int ch = 0; ch < NUM_CELLS; ch++) {
     float d = fabsf(target[ch] - current[ch]);
-    if (maxDiff > 0.01f) stepSize[ch] = maxStep * d / maxDiff;
-    else                 stepSize[ch] = maxStep;
+    if (maxDiff > 0.01f) stepSize[ch] = MAX_STEP * d / maxDiff;
+    else                 stepSize[ch] = MAX_STEP;
     if (stepSize[ch] < MIN_STEP) stepSize[ch] = MIN_STEP;
   }
 }
 
-// current[] tracks commanded angles. There is no position feedback.
-void ServoController::run() {
-  float current[NUM_CELLS];
-  float target[NUM_CELLS];
-  float stepSize[NUM_CELLS];
-  const float maxStep = MAX_DEG_PER_SEC * PERIOD_MS / 1000.0f;   // องศาต่อรอบ (= 6)
-  bool released = false;
-  bool timedOut = false;
-  uint32_t lastFrameMs = millis();
-  bool pcaOk = true;                     // ติดต่อ PCA9685 ได้อยู่ไหม
-  uint32_t lastPcaCheckMs = 0;
-  bool setupMode = false;                // อยู่ในโหมดตั้งค่าไหม (ไม่สนใจ frame)
 
-  // ตอนเริ่ม: ทยอยปล่อยทีละช่องไปที่ 0 % ลดกระแสกระชาก
-  for (int ch = 0; ch < NUM_CELLS; ch++) {
-    current[ch]  = pctToAngle(ch, 0);
-    target[ch]   = current[ch];
-    stepSize[ch] = maxStep;
-    writeAngle(ch, current[ch]);
-    vTaskDelay(pdMS_TO_TICKS(150));
-  }
+// =====================================================================
+//  Servo task: ทำงานตามลำดับเดิมทุก 20 ms
+// =====================================================================
+void ServoController::run() {
+  initializeServos();
   Serial.printf("[P3] servo พร้อม (core %d)\n", xPortGetCoreID());
 
   TickType_t lastWake = xTaskGetTickCount();
   while (true) {
-    // 1) คำสั่งพิเศษ
-    ServoCmd cmd;
-    while (queue.receiveCommand(cmd)) {
-      if (cmd.type == CMD_HOME) {
-        for (int ch = 0; ch < NUM_CELLS; ch++) target[ch] = pctToAngle(ch, 0);
-        computeSyncSteps(current, target, stepSize, maxStep);
-        released = false;
-        Serial.println("[P3] HOME");
-      } else if (cmd.type == CMD_RELEASE) {
-        for (int ch = 0; ch < NUM_CELLS; ch++) pwm.setPWM(ch, 0, 4096);
-        released = true;
-        Serial.println("[P3] RELEASE: ปล่อยเซอร์โวทุกตัว");
-      } else if (cmd.type == CMD_RESUME) {
-        for (int ch = 0; ch < NUM_CELLS; ch++) writeAngle(ch, current[ch]);
-        released = false;
-        Serial.println("[P3] RESUME");
-      } else if (cmd.type == CMD_SETUP_UP || cmd.type == CMD_SETUP_DOWN) {
-        for (int ch = 0; ch < NUM_CELLS; ch++) {
-          if (cmd.type == CMD_SETUP_UP) {
-            target[ch] = SETUP_UP_ANGLE;          // ขึ้นสุด: มุมเดียวกันทุกช่อง
-          } else {
-            target[ch] = pctToAngle(ch, 0);       // ลงสุด: ตำแหน่ง 0% ของช่องนั้น
-          }
-        }
-        computeSyncSteps(current, target, stepSize, maxStep);
-        if (released) {                       // ถ้าปล่อยเซอร์โวไว้ ให้กลับมาส่งพัลส์
-          for (int ch = 0; ch < NUM_CELLS; ch++) writeAngle(ch, current[ch]);
-          released = false;
-        }
-        setupMode = true;
-        if (cmd.type == CMD_SETUP_UP) Serial.println("[P3] SETUP: ขึ้นสุด");
-        else                          Serial.println("[P3] SETUP: ลงสุด (0%)");
-      } else if (cmd.type == CMD_RUN) {
-        setupMode = false;                    // frame ถัดไปจะกำหนดเป้าหมายเอง
-        Serial.println("[P3] RUN: กลับสู่โหมดทำงาน");
-      }
-    }
+    // 1) ประมวลผลคำสั่งพิเศษก่อนรับ frame
+    processCommands();
+    // 2) รับ frame ล่าสุดและกำหนดเป้าหมายตามโหมด
+    processFrame();
+    // 3) ค้างตำแหน่งหากไม่ได้รับ frame ตามเวลาที่กำหนด
+    checkFrameTimeout();
 
-    // 2) frame ใหม่ -> ตั้งเป้า + คำนวณความเร็วแบบ synchronized
-    ServoFrame f;
-    if (queue.receiveFrame(f)) {
-      if (!setupMode) {                       // โหมดตั้งค่า: รับ frame แต่ไม่เปลี่ยนเป้าหมาย
-        for (int ch = 0; ch < NUM_CELLS; ch++) target[ch] = pctToAngle(ch, f.pct[ch]);
-        computeSyncSteps(current, target, stepSize, maxStep);
-      }
-      lastFrameMs = millis();
-      if (timedOut) {
-        timedOut = false;
-        Serial.println("[P3] ได้ frame ใหม่ ทำงานต่อ");
-      }
-    }
+    // 4) ตรวจการเชื่อมต่อ PCA9685
+    checkPCA9685();
 
-    // 3) timeout: ไม่มี frame ใหม่ -> ค้างตำแหน่งปัจจุบัน
-    if (!setupMode && !timedOut && millis() - lastFrameMs > FRAME_TIMEOUT_MS) {
-      bool moving = false;
-      for (int ch = 0; ch < NUM_CELLS; ch++) {
-        if (fabsf(target[ch] - current[ch]) > 0.01f) moving = true;
-      }
-      if (moving) {
-        for (int ch = 0; ch < NUM_CELLS; ch++) target[ch] = current[ch];
-        timedOut = true;
-        Serial.println("[P3] TIMEOUT: ไม่ได้ frame ใหม่ -> ค้างตำแหน่ง");
-      }
-    }
-
-    // 4) ตรวจ PCA9685 ทุก 1 วินาที (สายหลุด / บอร์ดไม่มีไฟ)
-    if (millis() - lastPcaCheckMs >= 1000) {
-      lastPcaCheckMs = millis();
-      Wire.beginTransmission(PCA_ADDRESS);
-      bool found = (Wire.endTransmission() == 0);
-
-      if (!found && pcaOk) {
-        pcaOk = false;
-        Serial.println("[P3] ติดต่อ PCA9685 ไม่ได้! เช็คสาย SDA/SCL/VCC/GND");
-      }
-      if (found && !pcaOk) {
-        // กลับมาแล้ว: ชิปอาจถูกรีเซ็ตไป ต้องตั้งค่าใหม่ แล้วส่งตำแหน่งเดิมกลับไป
-        pwm.begin();
-        pwm.setOscillatorFrequency(27000000);
-        pwm.setPWMFreq(PWM_FREQUENCY);
-        if (!released) {
-          for (int ch = 0; ch < NUM_CELLS; ch++) writeAngle(ch, current[ch]);
-        }
-        pcaOk = true;
-        Serial.println("[P3] PCA9685 กลับมาแล้ว");
-      }
-    }
-
-    // 5) trajectory (ทำเมื่อไม่ได้ปล่อยเซอร์โว และ PCA9685 ปกติ)
+    // 5) ขยับเซอร์โวเข้าหาเป้าหมาย
     if (!released && pcaOk) {
-      for (int ch = 0; ch < NUM_CELLS; ch++) {
-        float diff = target[ch] - current[ch];
-        if (fabsf(diff) < 0.01f) continue;
-        if (diff >  stepSize[ch]) diff =  stepSize[ch];
-        if (diff < -stepSize[ch]) diff = -stepSize[ch];
-        current[ch] = current[ch] + diff;
-        writeAngle(ch, current[ch]);
-      }
+      updateTrajectory();
     }
 
-    // 6) อัปเดตสถานะให้ LED (ปัญหาที่ร้ายแรงกว่าแสดงก่อน)
-    if (!pcaOk) {
-      led.setStatus(STATUS_PCA_ERROR);
-    } else if (released) {
-      led.setStatus(STATUS_RELEASED);
-    } else if (millis() - lastFrameMs > FRAME_TIMEOUT_MS) {
-      led.setStatus(STATUS_NO_DATA);
-    } else {
-      led.setStatus(STATUS_OK);
-    }
+    // 6) แสดงสถานะหลังจบรอบ
+    updateLEDStatus();
 
     vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(PERIOD_MS));
+  }
+}
+
+// ตอนเริ่ม: ทยอยสั่งทีละช่องไปที่ 0 % ลดกระแสกระชาก
+void ServoController::initializeServos() {
+  lastFrameMs = millis();
+  for (int ch = 0; ch < NUM_CELLS; ch++) {
+    current[ch]  = pctToAngle(ch, 0);
+    target[ch]   = current[ch];
+    stepSize[ch] = MAX_STEP;
+    writeAngle(ch, current[ch]);
+    vTaskDelay(pdMS_TO_TICKS(150));
+  }
+}
+
+// =====================================================================
+//  คำสั่งและข้อมูลจาก Part 2
+// =====================================================================
+
+// 1) อ่านคำสั่งตามลำดับจนหมดคิว
+void ServoController::processCommands() {
+  ServoCmd cmd;
+  while (queue.receiveCommand(cmd)) {
+    switch (cmd.type) {
+      case CMD_HOME:
+        for (int ch = 0; ch < NUM_CELLS; ch++) {
+          target[ch] = pctToAngle(ch, 0);
+        }
+        computeSyncSteps();
+        released = false;
+        Serial.println("[P3] HOME");
+        break;
+
+      case CMD_RELEASE:
+        for (int ch = 0; ch < NUM_CELLS; ch++) {
+          pwm.setPWM(ch, 0, 4096);  // ปิดพัลส์
+        }
+        released = true;
+        Serial.println("[P3] RELEASE: ปล่อยเซอร์โวทุกตัว");
+        break;
+
+      case CMD_RESUME:
+        writeCurrentAngles();
+        released = false;
+        Serial.println("[P3] RESUME");
+        break;
+
+      case CMD_SETUP_UP:
+      case CMD_SETUP_DOWN:
+        enterSetupMode(cmd.type);
+        break;
+
+      case CMD_RUN:
+        setupMode = false;                    // frame ถัดไปจะกำหนดเป้าหมายเอง
+        Serial.println("[P3] RUN: กลับสู่โหมดทำงาน");
+        break;
+    }
+  }
+}
+
+// ใช้มุมตั้งค่าจนกว่าจะได้รับ CMD_RUN
+void ServoController::enterSetupMode(ServoCmdType type) {
+  for (int ch = 0; ch < NUM_CELLS; ch++) {
+    if (type == CMD_SETUP_UP) {
+      target[ch] = SETUP_UP_ANGLE;          // ขึ้นสุด: มุมเดียวกันทุกช่อง
+    } else {
+      target[ch] = pctToAngle(ch, 0);       // ลงสุด: ตำแหน่ง 0% ของช่องนั้น
+    }
+  }
+  computeSyncSteps();
+
+  if (released) {                       // ถ้าปล่อยเซอร์โวไว้ ให้กลับมาส่งพัลส์
+    writeCurrentAngles();
+    released = false;
+  }
+  setupMode = true;
+
+  if (type == CMD_SETUP_UP) {
+    Serial.println("[P3] SETUP: ขึ้นสุด");
+  } else {
+    Serial.println("[P3] SETUP: ลงสุด (0%)");
+  }
+}
+
+// 2) รับ frame ล่าสุดและปรับความเร็วให้แต่ละช่องถึงเป้าพร้อมกัน
+void ServoController::processFrame() {
+  ServoFrame f;
+  if (queue.receiveFrame(f)) {
+    if (!setupMode) {                       // โหมดตั้งค่า: รับ frame แต่ไม่เปลี่ยนเป้าหมาย
+      for (int ch = 0; ch < NUM_CELLS; ch++) target[ch] = pctToAngle(ch, f.pct[ch]);
+      computeSyncSteps();
+    }
+    lastFrameMs = millis();
+    if (timedOut) {
+      timedOut = false;
+      Serial.println("[P3] ได้ frame ใหม่ ทำงานต่อ");
+    }
+  }
+}
+
+// 3) ถ้าขาด frame ระหว่างเคลื่อนที่ ให้ค้างที่มุมล่าสุดที่สั่ง
+void ServoController::checkFrameTimeout() {
+  if (!setupMode && !timedOut && millis() - lastFrameMs > FRAME_TIMEOUT_MS) {
+    bool moving = false;
+    for (int ch = 0; ch < NUM_CELLS; ch++) {
+      if (fabsf(target[ch] - current[ch]) > 0.01f) moving = true;
+    }
+    if (moving) {
+      for (int ch = 0; ch < NUM_CELLS; ch++) target[ch] = current[ch];
+      timedOut = true;
+      Serial.println("[P3] TIMEOUT: ไม่ได้ frame ใหม่ -> ค้างตำแหน่ง");
+    }
+  }
+}
+
+// =====================================================================
+//  ตรวจบอร์ด ขับเซอร์โว และแสดงสถานะ
+// =====================================================================
+
+// 4) ตรวจ PCA9685 ทุก 1 วินาที และตั้งค่าใหม่เมื่อเชื่อมต่อได้อีกครั้ง
+void ServoController::checkPCA9685() {
+  if (millis() - lastPcaCheckMs >= 1000) {
+    lastPcaCheckMs = millis();
+    Wire.beginTransmission(PCA_ADDRESS);
+    bool found = (Wire.endTransmission() == 0);
+
+    if (!found && pcaOk) {
+      pcaOk = false;
+      Serial.println("[P3] ติดต่อ PCA9685 ไม่ได้! เช็คสาย SDA/SCL/VCC/GND");
+    }
+    if (found && !pcaOk) {
+      // กลับมาแล้ว: ชิปอาจถูกรีเซ็ตไป ต้องตั้งค่าใหม่ แล้วส่งตำแหน่งเดิมกลับไป
+      pwm.begin();
+      pwm.setOscillatorFrequency(27000000);
+      pwm.setPWMFreq(PWM_FREQUENCY);
+      if (!released) {
+        writeCurrentAngles();
+      }
+      pcaOk = true;
+      Serial.println("[P3] PCA9685 กลับมาแล้ว");
+    }
+  }
+}
+
+// ส่งมุมเดิมทุกช่องเมื่อกลับมาจ่ายพัลส์หรือต่อบอร์ดใหม่
+void ServoController::writeCurrentAngles() {
+  for (int ch = 0; ch < NUM_CELLS; ch++) {
+    writeAngle(ch, current[ch]);
+  }
+}
+
+// 5) ขยับเข้าหาเป้าหมายไม่เกิน stepSize ของแต่ละช่องต่อรอบ
+void ServoController::updateTrajectory() {
+  for (int ch = 0; ch < NUM_CELLS; ch++) {
+    float diff = target[ch] - current[ch];
+    if (fabsf(diff) < 0.01f) continue;
+    if (diff >  stepSize[ch]) diff =  stepSize[ch];
+    if (diff < -stepSize[ch]) diff = -stepSize[ch];
+    current[ch] = current[ch] + diff;
+    writeAngle(ch, current[ch]);
+  }
+}
+
+// 6) แสดงปัญหาที่ร้ายแรงก่อน แม้หยุดนิ่งก็ยังตรวจเวลา frame ล่าสุด
+void ServoController::updateLEDStatus() {
+  if (!pcaOk) {
+    led.setStatus(STATUS_PCA_ERROR);
+  } else if (released) {
+    led.setStatus(STATUS_RELEASED);
+  } else if (millis() - lastFrameMs > FRAME_TIMEOUT_MS) {
+    led.setStatus(STATUS_NO_DATA);
+  } else {
+    led.setStatus(STATUS_OK);
   }
 }

@@ -5,6 +5,7 @@
 #include <freertos/queue.h>
 
 // One producer and one servo task share this object for the sketch lifetime.
+// (ตัวเก็บ queue memory ระหว่าง core และรับส่งค่า)
 class StageQueue {
 public:
   StageQueue() = default;
