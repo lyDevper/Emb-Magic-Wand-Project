@@ -22,10 +22,31 @@ Includes tests and an ESP32 example.
 
 - IMU2Matlab_Proto: ESP32-S3 sketch that sends wand motion estimates over serial to the MATLAB dashboard at 20 Hz.
 
-- Software Components: Contains .h and .c files to be really used in the arduino software. Prototype folders copy from this to include in the main sketch.
+Software Components: 
+- Contains .h and .c files to be really used in the arduino software; in IMU part. 
+- Prototype folders copy from this to include in the main sketch.
+- (ชิ้นส่วนโค้ดโมดูล ที่จะใช้จริงๆ ก็อปปี้จากโฟลเดอร์นี้ไปใช้ใน Proto ต่างๆ)
+
+
+Estimate_LinVelo_Proto 
+- Bring Estimator implementation following matlab repo (16-12-2026) to test with matlab
+- To use with /Matlab/Wand IMU Dashboard/
+
+Tilt_Gravity_Conductor_Proto (18-12-2026)
+- ใช้ ConductorEngine class คำนวณท่ากำกับจากในบอร์ด ส่ง Serial ขึ้นเรนเดอร์ใน matlab script
+- To use with Run_Tilt_Gravity_Consuctor_Proto
+
+Conductor2Stage_Proto (18-12-2026)
+- ลองเชื่อมคลาส Conductor ให้ส่งเจนแพทเทิร์นจำลองไป Theater Stage ของกริช ลองรันใน Lolin
 
 
 Theater Stage Components : จากกริช
 - --> v1: แตกเป็นโมดูล .c .h
-- --> v2: แตกเป็น class wrapper (OOP)
+- --> v2: แตกเป็น .h .cpp class wrapper (OOP)
+- --> v2-1: Refactor รวบ StatusLED และ ServoQueue ใส่แต่ละ .h แก้ชื่อ ตัดเว็บออก
 - --> v3: Remove web site hosting. ใช้ Serial กับ Python แทน
+
+Theater_Stage_Proto (25-12-2026)
+- Bring Theater Stage Components v2-1, with Conductor (TiltGravity) to integrate; 
+- Sim serial for Wand data input, and Servo output.;; 
+- Desktop App at Theater_Stage_Proto_DesktopApp/; Sim mouse as wand orientation
